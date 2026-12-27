@@ -7,7 +7,7 @@
 //   no_bf16x2_to_float2     : lossless bf16x2 -> float2 (LOP3 + SHL)
 //   no_bf16x2_to_half2_safe : exact IEEE-754 half2 for [2^-14, 65280],
 //                             clamps >65280 to 65280, flushes <2^-14 to +-0.0
-//                             (7-instr F2FP on sm_75+; 11-instr pure-INT PRMT on sm_60/sm_61)
+//                             (7-instr F2FP on sm_75+; 10-instr pure-INT PRMT+LOP3 on sm_60/sm_61)
 //   no_bf16_convert_inplace : in-place BF16 -> FP16 buffer conversion (128-bit .CS unroll x2)
 
 #pragma once
@@ -35,15 +35,17 @@ __device__ __forceinline__ half2 no_bf16x2_to_half2_safe(uint32_t u) {
     f1 = fminf(fmaxf(f1, -65280.0f), 65280.0f);
     return __float22half2_rn(make_float2(f0, f1));
 #else
-    const uint32_t mag  = u & 0x7FFF7FFFu;
-    const uint32_t mc   = __vminu2(mag, 0x477F477Fu);
-    const uint32_t mch  = mc | 0x80008000u;
-    const uint32_t t    = mch - 0x38803880u;
-    uint32_t mask;
-    asm("prmt.b32 %0, %1, 0, 0xBB99;" : "=r"(mask) : "r"(t));
-    const uint32_t diff = mch - 0x38003800u;
-    // Mask with 0x0FFF0FFFu clears bit 15 before << 3 so low-lane bit 15 cannot leak into high lane.
-    const uint32_t res  = ((diff & mask & 0x0FFF0FFFu) << 3) | (u & 0x80008000u);
+    const uint32_t u_hi = u | 0x80008000u;
+    const uint32_t c    = u_hi - 0x47804780u;
+    const uint32_t t    = u_hi - 0x38803880u;
+    const uint32_t diff = u_hi - 0x38003800u;
+    uint32_t cmask, tmask, d1, d3, res;
+    asm("prmt.b32 %0, %1, 0, 0xBB99;" : "=r"(cmask) : "r"(c));
+    asm("prmt.b32 %0, %1, 0, 0xBB99;" : "=r"(tmask) : "r"(t));
+    // Clear bit 15 before << 3 so low-lane bit 15 cannot leak into high lane.
+    asm("lop3.b32 %0, %1, %2, 0x0FFF0FFF, 0x80;" : "=r"(d1) : "r"(diff), "r"(tmask));
+    asm("lop3.b32 %0, %1, 0x7BF87BF8, %2, 0xD8;" : "=r"(d3) : "r"(d1 << 3), "r"(cmask));
+    asm("lop3.b32 %0, %1, %2, 0x80008000, 0xF8;" : "=r"(res) : "r"(d3), "r"(u));
     return *reinterpret_cast<const half2 *>(&res);
 #endif
 }
