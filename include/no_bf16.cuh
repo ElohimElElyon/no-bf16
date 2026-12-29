@@ -5,10 +5,12 @@
 // without native BF16 hardware (NV130 sm_60, NV134 sm_61, NV168 sm_75).
 //
 //   no_bf16x2_to_float2     : lossless bf16x2 -> float2 (LOP3 + SHL)
-//   no_bf16x2_to_half2_safe : exact IEEE-754 half2 for [2^-14, 65280],
-//                             clamps >65280 to 65280, flushes <2^-14 to +-0.0
-//                             (7-instr F2FP on sm_75+; 10-instr pure-INT PRMT+LOP3 on sm_60/sm_61)
-//   no_bf16_convert_inplace : in-place BF16 -> FP16 buffer conversion (128-bit .CS unroll x2)
+//   no_bf16x2_to_half2_safe    : exact IEEE-754 half2 for [2^-14, 65280],
+//                                clamps >65280 to 65280, flushes <2^-14 to +-0.0
+//                                (7-instr F2FP on sm_75+; 10-instr pure-INT PRMT+LOP3 on sm_60/sm_61)
+//   no_bf16x2_to_half2_noclamp : 7-ALU pure-INT PRMT+LOP3 fast path for finite |x| <= 65280
+//                                (skips overflow clamp; -30% ALU on sm_60 weight loaders)
+//   no_bf16_convert_inplace    : in-place BF16 -> FP16 buffer conversion (128-bit .CS unroll x2)
 
 #pragma once
 
@@ -46,6 +48,23 @@ __device__ __forceinline__ half2 no_bf16x2_to_half2_safe(uint32_t u) {
     asm("lop3.b32 %0, %1, %2, 0x0FFF0FFF, 0x80;" : "=r"(d1) : "r"(diff), "r"(tmask));
     asm("lop3.b32 %0, %1, 0x7BF87BF8, %2, 0xD8;" : "=r"(d3) : "r"(d1 << 3), "r"(cmask));
     asm("lop3.b32 %0, %1, %2, 0x80008000, 0xF8;" : "=r"(res) : "r"(d3), "r"(u));
+    return *reinterpret_cast<const half2 *>(&res);
+#endif
+}
+
+// 7-ALU pure-INT PRMT+LOP3 fast path for finite |x| <= 65280 (e.g. BF16 model weights):
+// Flushes <2^-14 to +-0.0; skips >65280 saturation clamp (-30% ALU on sm_60/sm_61).
+__device__ __forceinline__ half2 no_bf16x2_to_half2_noclamp(uint32_t u) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    return __float22half2_rn(no_bf16x2_to_float2(u));
+#else
+    const uint32_t u_hi = u | 0x80008000u;
+    const uint32_t t    = u_hi - 0x38803880u;
+    const uint32_t diff = u_hi - 0x38003800u;
+    uint32_t tmask, d1, res;
+    asm("prmt.b32 %0, %1, 0, 0xBB99;" : "=r"(tmask) : "r"(t));
+    asm("lop3.b32 %0, %1, %2, 0x0FFF0FFF, 0x80;" : "=r"(d1) : "r"(diff), "r"(tmask));
+    asm("lop3.b32 %0, %1, %2, 0x80008000, 0xF8;" : "=r"(res) : "r"(d1 << 3), "r"(u));
     return *reinterpret_cast<const half2 *>(&res);
 #endif
 }
