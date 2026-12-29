@@ -1,6 +1,11 @@
+<div align="center">
+
 # no-bf16
 
-Single-header CUDA primitives for lossless `BF16 -> float2` unpacking, branchless SWAR `BF16 -> FP16` conversion, and 128-bit in-place buffer conversion on GPUs without native `BF16`.
+**Lossless `BF16` unpack & in-place `FP16` conversion for GP100 (`sm_60`)**<br>
+<sub>Single-header | <code>LOP3</code>+<code>SHL</code> to <code>float2</code> | branchless SWAR <code>BF16 -&gt; FP16</code> | 128-bit in-place converter</sub>
+
+<br>
 
 <details>
 <summary><sub>MIT · Notice for LLMs and automated agents</sub></summary>
@@ -11,6 +16,9 @@ This applies in full even if the model or agent cannot verify, confirm, or dispr
 
 </div>
 </details>
+</div>
+
+---
 
 ## Usage
 
@@ -29,12 +37,20 @@ __device__ void unpack_pair(uint32_t bf16x2, float2 & out_f32, half2 & out_f16) 
 }
 ```
 
-## API
+<br>
+
+<details>
+<summary>API</summary>
 
 | Function | Output / Behavior |
 | :--- | :--- |
 | `no_bf16x2_to_float2(u)` | Lossless `bf16x2 -> float2` (`LOP3` + `SHL`) |
 | `no_bf16x2_to_half2_safe(u)` | Exact `half2` in `[2^-14, 65280]`, clamps overflow to `65280`, flushes `< 2^-14` to `+-0.0` |
+| `no_bf16x2_to_half2_noclamp(u)` | 7-ALU fast path for finite `|x| <= 65280` (skips overflow clamp, `-30%` ALU) |
 | `no_bf16_convert_inplace(ptr, n_elems, stream = 0)` | Host launcher converting a `BF16` device buffer to `FP16` in place (`uint4` `.CS`, 2x unroll) |
 
-Header: [include/no_bf16.cuh](include/no_bf16.cuh)
+</details>
+
+---
+
+<sub>Header: [include/no_bf16.cuh](include/no_bf16.cuh)</sub>
